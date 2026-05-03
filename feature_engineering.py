@@ -1,6 +1,6 @@
 import pandas as pd
 import numpy as np
-from typing import List, Optional, Tuple
+from typing import List, Optional, Tuple, Dict
 import warnings
 
 warnings.filterwarnings("ignore")
@@ -24,6 +24,8 @@ class FeatureEngineer:
         self.engineered_features = None
         self.all_features = None
         self.scaler_info = {}
+        self.feature_importance = None
+        self.business_weights = {}
 
     def build_derived_features(self, data: pd.DataFrame) -> pd.DataFrame:
         """
@@ -88,6 +90,19 @@ class FeatureEngineer:
                 axis=1
             )
         
+        if "late_night_out" in df.columns and "total_flow" in df.columns:
+            df["late_night_ratio"] = df.apply(
+                lambda row: row["late_night_out"] / row["total_flow"]
+                if row["total_flow"] > 0 else 0.0,
+                axis=1
+            )
+        elif "late_night_out" in df.columns and "evening_peak_out" in df.columns:
+            df["late_night_ratio"] = df.apply(
+                lambda row: row["late_night_out"] / (row["evening_peak_out"] + row["late_night_out"])
+                if (row["evening_peak_out"] + row["late_night_out"]) > 0 else 0.0,
+                axis=1
+            )
+        
         self.engineered_features = [
             col for col in df.columns if col not in self.original_features
         ]
@@ -97,6 +112,138 @@ class FeatureEngineer:
         print(f"总特征数: {len(self.all_features)}")
         
         return df
+
+    def calculate_business_weights(self, feature_names: List[str]) -> Dict[str, float]:
+        """
+        计算每个特征的业务权重
+        
+        Args:
+            feature_names: 特征名称列表
+        
+        Returns:
+            特征业务权重组
+        """
+        weights = {}
+        for feature in feature_names:
+            weights[feature] = config.get_feature_weight(feature)
+        
+        self.business_weights = weights
+        return weights
+
+    def calculate_composite_importance(
+        self,
+        data: pd.DataFrame,
+        feature_names: Optional[List[str]] = None
+    ) -> pd.DataFrame:
+        """
+        计算综合重要性分数：方差 × 业务权重
+        
+        Args:
+            data: 输入数据框
+            feature_names: 特征名称列表
+        
+        Returns:
+            包含综合重要性分数的数据框
+        """
+        if feature_names is None:
+            feature_names = data.select_dtypes(include=[np.number]).columns.tolist()
+        
+        print("计算综合重要性分数（方差 × 业务权重）...")
+        
+        weights = self.calculate_business_weights(feature_names)
+        
+        importance_data = []
+        
+        for feature in feature_names:
+            if feature in data.columns:
+                variance = data[feature].var()
+                std = data[feature].std()
+                mean = data[feature].mean()
+                cv = std / abs(mean) if abs(mean) > 1e-8 else np.inf
+                business_weight = weights.get(feature, 1.0)
+                
+                composite_score = variance * business_weight
+                
+                importance_data.append({
+                    "feature": feature,
+                    "variance": variance,
+                    "std": std,
+                    "mean": mean,
+                    "coefficient_of_variation": cv,
+                    "business_weight": business_weight,
+                    "composite_importance": composite_score,
+                })
+        
+        importance_df = pd.DataFrame(importance_data)
+        importance_df = importance_df.sort_values("composite_importance", ascending=False)
+        importance_df["rank"] = range(1, len(importance_df) + 1)
+        
+        total_importance = importance_df["composite_importance"].sum()
+        importance_df["importance_ratio"] = importance_df["composite_importance"] / total_importance
+        
+        self.feature_importance = importance_df
+        
+        print("\n特征综合重要性排名（前10）:")
+        for _, row in importance_df.head(10).iterrows():
+            print(f"  {row['rank']}. {row['feature']}: "
+                  f"综合重要性={row['composite_importance']:.4f}, "
+                  f"业务权重={row['business_weight']}, "
+                  f"变异系数={row['coefficient_of_variation']:.4f}")
+        
+        return importance_df
+
+    def calculate_confidence_metrics(
+        self,
+        data: pd.DataFrame,
+        feature_names: Optional[List[str]] = None
+    ) -> pd.DataFrame:
+        """
+        计算置信度指标（标准差和变异系数）
+        
+        Args:
+            data: 输入数据框
+            feature_names: 特征名称列表
+        
+        Returns:
+            包含置信度指标的数据框
+        """
+        if feature_names is None:
+            feature_names = data.select_dtypes(include=[np.number]).columns.tolist()
+        
+        print("计算置信度指标...")
+        
+        confidence_data = []
+        
+        for feature in feature_names:
+            if feature in data.columns:
+                mean = data[feature].mean()
+                std = data[feature].std()
+                cv = std / abs(mean) if abs(mean) > 1e-8 else np.inf
+                
+                if cv > config.CONFIDENCE_CONFIG["cv_threshold_high"]:
+                    confidence_level = "低"
+                elif cv > config.CONFIDENCE_CONFIG["cv_threshold_medium"]:
+                    confidence_level = "中"
+                else:
+                    confidence_level = "高"
+                
+                confidence_data.append({
+                    "feature": feature,
+                    "mean": mean,
+                    "std": std,
+                    "coefficient_of_variation": cv,
+                    "confidence_level": confidence_level,
+                })
+        
+        confidence_df = pd.DataFrame(confidence_data)
+        
+        low_confidence = confidence_df[confidence_df["confidence_level"] == "低"]
+        if len(low_confidence) > 0:
+            print(f"\n警告: 发现 {len(low_confidence)} 个特征置信度较低（变异系数 > {config.CONFIDENCE_CONFIG['cv_threshold_high']}）:")
+            for _, row in low_confidence.iterrows():
+                print(f"  - {row['feature']}: 变异系数={row['coefficient_of_variation']:.4f}")
+        
+        return confidence_df
 
     def standardize_features(
         self, 
@@ -240,7 +387,8 @@ class FeatureEngineer:
         build_derived: bool = True,
         standardize: bool = True,
         standardize_method: str = "zscore",
-        select_features: bool = False
+        select_features: bool = False,
+        calculate_importance: bool = True
     ) -> Tuple[pd.DataFrame, dict]:
         """
         完整的特征转换流程
@@ -251,6 +399,7 @@ class FeatureEngineer:
             standardize: 是否标准化
             standardize_method: 标准化方法
             select_features: 是否进行特征选择
+            calculate_importance: 是否计算综合重要性
         
         Returns:
             (转换后的数据框, 处理信息字典)
@@ -271,6 +420,11 @@ class FeatureEngineer:
         
         if select_features:
             df = self.select_features(df)
+        
+        if calculate_importance:
+            numeric_cols = df.select_dtypes(include=[np.number]).columns.tolist()
+            self.calculate_composite_importance(df, numeric_cols)
+            processing_info["feature_importance"] = self.feature_importance
         
         processing_info["final_features"] = list(df.columns)
         processing_info["final_shape"] = df.shape

@@ -28,6 +28,7 @@ class ClusterInterpreter:
         
         self.cluster_profiles = {}
         self.business_insights = {}
+        self.late_night_analysis = {}
 
     def analyze_cluster_centers(
         self,
@@ -98,6 +99,167 @@ class ClusterInterpreter:
         
         return self.cluster_profiles
 
+    def analyze_late_night_demand(
+        self,
+        cluster_centers: pd.DataFrame,
+        feature_names: List[str],
+        original_data: Optional[pd.DataFrame] = None,
+        labels: Optional[np.ndarray] = None
+    ) -> Dict[int, Dict]:
+        """
+        分析末班车后客流需求，判断是否需要延长末班车
+        
+        Args:
+            cluster_centers: 聚类中心数据框
+            feature_names: 特征名称列表
+            original_data: 原始数据
+            labels: 聚类标签
+        
+        Returns:
+            每个聚类的末班车需求分析字典
+        """
+        print("\n分析末班车后客流需求...")
+        
+        late_night_config = config.LATE_NIGHT_CONFIG
+        
+        analysis = {}
+        
+        for cluster in range(len(cluster_centers)):
+            cluster_name = self.cluster_names.get(cluster, f"Cluster {cluster}")
+            
+            late_night_out = 0.0
+            late_night_ratio = 0.0
+            evening_peak_out = 0.0
+            total_flow = 0.0
+            
+            if "late_night_out" in cluster_centers.columns:
+                late_night_out = cluster_centers.iloc[cluster]["late_night_out"]
+            
+            if "late_night_ratio" in cluster_centers.columns:
+                late_night_ratio = cluster_centers.iloc[cluster]["late_night_ratio"]
+            
+            if "evening_peak_out" in cluster_centers.columns:
+                evening_peak_out = cluster_centers.iloc[cluster]["evening_peak_out"]
+            
+            if "total_flow" in cluster_centers.columns:
+                total_flow = cluster_centers.iloc[cluster]["total_flow"]
+            
+            if original_data is not None and labels is not None:
+                cluster_mask = labels == cluster
+                cluster_data = original_data[cluster_mask]
+                
+                if "late_night_out" in cluster_data.columns:
+                    late_night_out = cluster_data["late_night_out"].mean()
+                    late_night_out_std = cluster_data["late_night_out"].std()
+                else:
+                    late_night_out_std = 0.0
+                
+                if "evening_peak_out" in cluster_data.columns:
+                    evening_peak_out = cluster_data["evening_peak_out"].mean()
+                
+                if "total_flow" in cluster_data.columns:
+                    total_flow = cluster_data["total_flow"].mean()
+                
+                if evening_peak_out > 0 and late_night_out > 0:
+                    late_night_ratio = late_night_out / evening_peak_out
+                
+                cv_late_night = late_night_out_std / abs(late_night_out) if abs(late_night_out) > 1e-8 else np.inf
+            else:
+                late_night_out_std = 0.0
+                cv_late_night = 0.0
+            
+            need_extension = False
+            extension_reason = []
+            demand_level = "低"
+            
+            if late_night_ratio >= late_night_config["high_demand_ratio"]:
+                need_extension = True
+                demand_level = "高"
+                extension_reason.append(
+                    f"末班车后客流占晚高峰出站比例较高 ({late_night_ratio*100:.1f}% >= {late_night_config['high_demand_ratio']*100}%)"
+                )
+            elif late_night_ratio >= late_night_config["extension_threshold_ratio"]:
+                need_extension = True
+                demand_level = "中"
+                extension_reason.append(
+                    f"末班车后客流占晚高峰出站比例达到阈值 ({late_night_ratio*100:.1f}% >= {late_night_config['extension_threshold_ratio']*100}%)"
+                )
+            
+            if late_night_out >= late_night_config["high_demand_absolute"]:
+                need_extension = True
+                demand_level = "高"
+                extension_reason.append(
+                    f"末班车后客流绝对量较高 ({late_night_out:.0f} >= {late_night_config['high_demand_absolute']})"
+                )
+            elif late_night_out >= late_night_config["extension_threshold_absolute"]:
+                need_extension = True
+                if demand_level != "高":
+                    demand_level = "中"
+                extension_reason.append(
+                    f"末班车后客流绝对量达到阈值 ({late_night_out:.0f} >= {late_night_config['extension_threshold_absolute']})"
+                )
+            
+            if cv_late_night > config.CONFIDENCE_CONFIG["cv_threshold_high"]:
+                confidence = "低"
+            elif cv_late_night > config.CONFIDENCE_CONFIG["cv_threshold_medium"]:
+                confidence = "中"
+            else:
+                confidence = "高"
+            
+            extension_suggestions = []
+            if need_extension:
+                extension_suggestions.extend([
+                    f"建议延长末班车时间，当前客流需求等级: {demand_level}",
+                    f"末班车后平均出站量: {late_night_out:.0f} 人次",
+                    f"末班车后客流占晚高峰比例: {late_night_ratio*100:.1f}%",
+                ])
+                
+                if cluster_name == "商业导向型站点":
+                    extension_suggestions.append(
+                        "建议周五、周六及节假日末班车延长至00:00以后"
+                    )
+                elif cluster_name == "办公集中区":
+                    extension_suggestions.append(
+                        "建议工作日末班车延长至23:30，满足加班人群需求"
+                    )
+                elif cluster_name == "交通枢纽":
+                    extension_suggestions.append(
+                        "建议末班车时间与主要交通枢纽运营时间匹配"
+                    )
+            else:
+                extension_suggestions.extend([
+                    "当前末班车后客流需求较低，可保持现有末班车时间",
+                    f"末班车后平均出站量: {late_night_out:.0f} 人次",
+                    f"末班车后客流占晚高峰比例: {late_night_ratio*100:.1f}%",
+                ])
+            
+            analysis[cluster] = {
+                "cluster": cluster,
+                "cluster_name": cluster_name,
+                "late_night_out": float(late_night_out),
+                "late_night_out_std": float(late_night_out_std),
+                "late_night_ratio": float(late_night_ratio),
+                "evening_peak_out": float(evening_peak_out),
+                "total_flow": float(total_flow),
+                "need_extension": need_extension,
+                "demand_level": demand_level,
+                "confidence": confidence,
+                "cv_late_night": float(cv_late_night),
+                "extension_reason": extension_reason,
+                "extension_suggestions": extension_suggestions,
+            }
+            
+            print(f"\n聚类 {cluster} ({cluster_name}):")
+            print(f"  末班车后平均出站量: {late_night_out:.0f} 人次")
+            print(f"  末班车后客流占晚高峰比例: {late_night_ratio*100:.1f}%")
+            print(f"  需求等级: {demand_level}")
+            print(f"  建议延长末班车: {'是' if need_extension else '否'}")
+            print(f"  置信度: {confidence}")
+        
+        self.late_night_analysis = analysis
+        
+        return analysis
+
     def interpret_cluster_type(
         self,
         cluster_profile: Dict,
@@ -132,9 +294,6 @@ class ClusterInterpreter:
                          "evening_peak_in", "evening_peak_out", "transfer_intensity"]
         poi_features = ["poi_residential", "poi_commercial", "poi_office", 
                        "poi_transport", "poi_others"]
-        
-        flow_in_features = [f for f in flow_features if f in feature_dict]
-        poi_in_features = [f for f in poi_features if f in feature_dict]
         
         has_high_morning_in = any(
             f["feature"] == "morning_peak_in" and f["direction"] == "高"
@@ -226,25 +385,42 @@ class ClusterInterpreter:
 
     def generate_business_recommendations(
         self,
-        cluster_interpretation: Dict
+        cluster_interpretation: Dict,
+        late_night_analysis: Optional[Dict] = None
     ) -> Dict:
         """
-        生成业务建议
+        生成业务建议（包含末班车延长决策）
         
         Args:
             cluster_interpretation: 聚类解释结果
+            late_night_analysis: 末班车需求分析结果
         
         Returns:
             业务建议字典
         """
         cluster_type = cluster_interpretation["type"]
+        cluster = cluster_interpretation["cluster"]
+        
         recommendations = {
-            "cluster": cluster_interpretation["cluster"],
+            "cluster": cluster,
             "cluster_type": cluster_type,
             "bus_connection": [],
             "last_train": [],
+            "last_train_extension_decision": {},
             "priority_level": cluster_interpretation["priority"],
         }
+        
+        if late_night_analysis and cluster in late_night_analysis:
+            analysis = late_night_analysis[cluster]
+            recommendations["last_train_extension_decision"] = {
+                "need_extension": analysis["need_extension"],
+                "demand_level": analysis["demand_level"],
+                "confidence": analysis["confidence"],
+                "late_night_out": analysis["late_night_out"],
+                "late_night_ratio": analysis["late_night_ratio"],
+                "reasons": analysis["extension_reason"],
+                "suggestions": analysis["extension_suggestions"],
+            }
         
         if cluster_type == "办公集中区":
             recommendations["bus_connection"] = [
@@ -317,7 +493,8 @@ class ClusterInterpreter:
         self,
         cluster_centers: pd.DataFrame,
         feature_names: List[str],
-        original_data: Optional[pd.DataFrame] = None
+        original_data: Optional[pd.DataFrame] = None,
+        labels: Optional[np.ndarray] = None
     ) -> Dict[int, Dict]:
         """
         获取所有聚类的完整解释
@@ -326,6 +503,7 @@ class ClusterInterpreter:
             cluster_centers: 聚类中心
             feature_names: 特征名称
             original_data: 原始数据
+            labels: 聚类标签
         
         Returns:
             所有聚类的解释字典
@@ -334,16 +512,23 @@ class ClusterInterpreter:
             cluster_centers, feature_names, original_data
         )
         
+        late_night_analysis = self.analyze_late_night_demand(
+            cluster_centers, feature_names, original_data, labels
+        )
+        
         all_interpretations = {}
         
         for cluster, profile in profiles.items():
             interpretation = self.interpret_cluster_type(profile)
-            recommendations = self.generate_business_recommendations(interpretation)
+            recommendations = self.generate_business_recommendations(
+                interpretation, late_night_analysis
+            )
             
             all_interpretations[cluster] = {
                 "profile": profile,
                 "interpretation": interpretation,
-                "recommendations": recommendations
+                "recommendations": recommendations,
+                "late_night_analysis": late_night_analysis.get(cluster, {}),
             }
         
         return all_interpretations
@@ -352,7 +537,8 @@ class ClusterInterpreter:
 def interpret_clusters(
     cluster_centers: pd.DataFrame,
     feature_names: List[str],
-    original_data: Optional[pd.DataFrame] = None
+    original_data: Optional[pd.DataFrame] = None,
+    labels: Optional[np.ndarray] = None
 ) -> Tuple[Dict[int, Dict], ClusterInterpreter]:
     """
     便捷函数：解释聚类结果
@@ -361,6 +547,7 @@ def interpret_clusters(
         cluster_centers: 聚类中心
         feature_names: 特征名称
         original_data: 原始数据
+        labels: 聚类标签
     
     Returns:
         (聚类解释字典, 解释器实例)
@@ -368,7 +555,7 @@ def interpret_clusters(
     interpreter = ClusterInterpreter()
     
     interpretations = interpreter.get_all_interpretations(
-        cluster_centers, feature_names, original_data
+        cluster_centers, feature_names, original_data, labels
     )
     
     return interpretations, interpreter

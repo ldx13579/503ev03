@@ -27,6 +27,7 @@ class Config:
             "evening_peak_in",
             "evening_peak_out",
             "transfer_intensity",
+            "late_night_out",
         ],
         "poi_features": [
             "poi_residential",
@@ -42,7 +43,43 @@ class Config:
             "flow_imbalance",
             "poi_entropy",
             "job_housing_balance",
+            "late_night_ratio",
         ],
+    }
+
+    FEATURE_BUSINESS_WEIGHTS = {
+        "morning_peak_in": 2.0,
+        "morning_peak_out": 2.0,
+        "evening_peak_in": 2.5,
+        "evening_peak_out": 2.5,
+        "transfer_intensity": 1.8,
+        "late_night_out": 3.0,
+        "poi_residential": 1.2,
+        "poi_commercial": 1.5,
+        "poi_office": 1.3,
+        "poi_transport": 1.4,
+        "poi_others": 1.0,
+        "morning_flow_ratio": 1.5,
+        "evening_flow_ratio": 1.5,
+        "total_flow": 2.0,
+        "flow_imbalance": 1.8,
+        "poi_entropy": 1.0,
+        "job_housing_balance": 1.2,
+        "late_night_ratio": 3.0,
+    }
+
+    CONFIDENCE_CONFIG = {
+        "cv_threshold_high": 0.3,
+        "cv_threshold_medium": 0.2,
+        "std_threshold_high": 1.5,
+        "std_threshold_medium": 1.0,
+    }
+
+    LATE_NIGHT_CONFIG = {
+        "extension_threshold_ratio": 0.15,
+        "extension_threshold_absolute": 200,
+        "high_demand_ratio": 0.25,
+        "high_demand_absolute": 400,
     }
 
     CLUSTER_NAMES = {
@@ -72,6 +109,7 @@ class Config:
         "evening_peak_in",
         "evening_peak_out",
         "transfer_intensity",
+        "late_night_out",
         "poi_residential",
         "poi_commercial",
         "poi_office",
@@ -87,6 +125,11 @@ class Config:
     def get_output_path(cls, filename):
         """获取输出文件的完整路径"""
         return cls.OUTPUT_DIR / filename
+
+    @classmethod
+    def get_feature_weight(cls, feature_name: str) -> float:
+        """获取特征的业务权重"""
+        return cls.FEATURE_BUSINESS_WEIGHTS.get(feature_name, 1.0)
 
 
 config = Config()

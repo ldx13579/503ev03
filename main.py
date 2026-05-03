@@ -173,7 +173,8 @@ def main():
     interpretations, interpreter = interpret_clusters(
         cluster_centers=cluster_centers_original,
         feature_names=feature_names,
-        original_data=engineered_features
+        original_data=engineered_features,
+        labels=labels
     )
     
     print("\n聚类解释结果:")
@@ -261,6 +262,25 @@ def main():
     print("步骤 10: 生成分析报告")
     print("=" * 60)
     
+    print("\n计算特征重要性...")
+    importance_df = feature_engineer.calculate_composite_importance(
+        engineered_features,
+        feature_names=feature_names
+    )
+    if importance_df is not None and not importance_df.empty:
+        importance_path = config.get_output_path("feature_importance.csv")
+        save_to_csv(importance_df, str(importance_path))
+        print(f"  已保存: {importance_path}")
+        print("\n特征重要性排序 (Top 10):")
+        print(importance_df[["feature", "variance", "business_weight", "composite_importance", "importance_ratio"]].head(10))
+    else:
+        importance_df = None
+    
+    cluster_stats = clusterer.get_cluster_statistics(
+        data=engineered_features,
+        labels=labels
+    )
+    
     report_content, report_gen = generate_report(
         total_stations=len(station_info),
         n_clusters=clusterer.n_clusters,
@@ -270,7 +290,9 @@ def main():
         metrics_df=clusterer.cluster_evaluation_,
         cluster_interpretations=interpretations,
         station_info=station_info,
-        labels=labels
+        labels=labels,
+        importance_df=importance_df,
+        cluster_statistics=cluster_stats
     )
     
     report_gen.save_report(report_content)
@@ -284,6 +306,7 @@ def main():
         ("station_clustering_results.csv", "聚类结果"),
         ("cluster_centers.csv", "聚类中心"),
         ("cluster_statistics.csv", "聚类统计"),
+        ("feature_importance.csv", "特征重要性"),
         ("analysis_report.md", "分析报告"),
         ("optimal_k_analysis.png", "最优聚类数分析图"),
         ("pca_variance_analysis.png", "PCA方差分析图"),

@@ -50,6 +50,7 @@ class KMeansClusterer:
         self.inertia_ = None
         self.optimal_n_clusters_ = None
         self.cluster_evaluation_ = {}
+        self.cluster_confidence_ = {}
 
     def _compute_cluster_metrics(self, data: pd.DataFrame, n_clusters: int) -> Dict:
         """
@@ -250,7 +251,7 @@ class KMeansClusterer:
         labels: Optional[np.ndarray] = None
     ) -> pd.DataFrame:
         """
-        获取各聚类的统计信息
+        获取各聚类的统计信息（包含变异系数）
         
         Args:
             data: 原始特征数据
@@ -279,12 +280,99 @@ class KMeansClusterer:
             }
             
             for col in data.columns:
-                stats[f"{col}_mean"] = cluster_data[col].mean()
-                stats[f"{col}_std"] = cluster_data[col].std()
+                mean_val = cluster_data[col].mean()
+                std_val = cluster_data[col].std()
+                
+                stats[f"{col}_mean"] = mean_val
+                stats[f"{col}_std"] = std_val
+                
+                stats[f"{col}_cv"] = std_val / abs(mean_val) if abs(mean_val) > 1e-8 else np.inf
+                
+                cv = stats[f"{col}_cv"]
+                if cv > config.CONFIDENCE_CONFIG["cv_threshold_high"]:
+                    stats[f"{col}_confidence"] = "低"
+                elif cv > config.CONFIDENCE_CONFIG["cv_threshold_medium"]:
+                    stats[f"{col}_confidence"] = "中"
+                else:
+                    stats[f"{col}_confidence"] = "高"
             
             cluster_stats.append(stats)
         
         return pd.DataFrame(cluster_stats)
+
+    def calculate_cluster_confidence(
+        self,
+        data: pd.DataFrame,
+        labels: Optional[np.ndarray] = None,
+        feature_names: Optional[List[str]] = None
+    ) -> Dict[int, Dict]:
+        """
+        计算每个聚类的置信度评估
+        
+        Args:
+            data: 原始特征数据
+            labels: 聚类标签
+            feature_names: 特征名称列表
+        
+        Returns:
+            每个聚类的置信度评估字典
+        """
+        if feature_names is None:
+            feature_names = data.select_dtypes(include=[np.number]).columns.tolist()
+        
+        stats_df = self.get_cluster_statistics(data, labels)
+        
+        cluster_confidence = {}
+        
+        for _, row in stats_df.iterrows():
+            cluster = int(row["cluster"])
+            
+            low_confidence_features = []
+            medium_confidence_features = []
+            high_confidence_features = []
+            
+            cv_values = []
+            
+            for feature in feature_names:
+                confidence_col = f"{feature}_confidence"
+                cv_col = f"{feature}_cv"
+                
+                if confidence_col in row.index and cv_col in row.index:
+                    confidence = row[confidence_col]
+                    cv = row[cv_col]
+                    cv_values.append(cv)
+                    
+                    if confidence == "低":
+                        low_confidence_features.append(feature)
+                    elif confidence == "中":
+                        medium_confidence_features.append(feature)
+                    else:
+                        high_confidence_features.append(feature)
+            
+            mean_cv = np.mean(cv_values) if cv_values else 0
+            
+            if mean_cv > config.CONFIDENCE_CONFIG["cv_threshold_high"]:
+                overall_confidence = "低"
+            elif mean_cv > config.CONFIDENCE_CONFIG["cv_threshold_medium"]:
+                overall_confidence = "中"
+            else:
+                overall_confidence = "高"
+            
+            cluster_confidence[cluster] = {
+                "cluster": cluster,
+                "overall_confidence": overall_confidence,
+                "mean_cv": mean_cv,
+                "low_confidence_features": low_confidence_features,
+                "medium_confidence_features": medium_confidence_features,
+                "high_confidence_features": high_confidence_features,
+                "low_confidence_count": len(low_confidence_features),
+                "medium_confidence_count": len(medium_confidence_features),
+                "high_confidence_count": len(high_confidence_features),
+            }
+        
+        self.cluster_confidence_ = cluster_confidence
+        
+        return cluster_confidence
 
     def get_clustering_summary(self) -> Dict:
         """
@@ -303,6 +391,9 @@ class KMeansClusterer:
         if self.labels_ is not None:
             unique, counts = np.unique(self.labels_, return_counts=True)
             summary["cluster_counts"] = dict(zip([int(u) for u in unique], [int(c) for c in counts]))
+        
+        if self.cluster_confidence_:
+            summary["cluster_confidence"] = self.cluster_confidence_
         
         return summary
 
